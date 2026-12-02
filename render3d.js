@@ -9,6 +9,50 @@
   const FLOOR_Y = -DESK_THICK - LEG_H;
   const ELEVATION = 60 * (Math.PI / 180); // camera angle above the desk
 
+  // ---------- memory budget ----------
+
+  // Phones run out of GPU memory long before desktops, so size buffers and textures to the device.
+  let budgetCache = null;
+  function budget() {
+    if (budgetCache) return budgetCache;
+    const nav = root.navigator || {};
+    const mem = nav.deviceMemory || 4; // GB, rounded; only Chromium reports it
+    const coarse = !!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches);
+    const small = Math.min(root.screen ? root.screen.width : 1e4, root.screen ? root.screen.height : 1e4) < 820;
+    const phone = coarse || small || mem <= 4;
+    const tiny = mem <= 2;
+    const dpr = root.devicePixelRatio || 1;
+    budgetCache = {
+      phone,
+      // Canvas pixels: a 3x phone at full res is 9x the buffer of 1x; 1.5 still looks sharp.
+      maxPixelRatio: tiny ? 1.25 : phone ? 1.5 : 2,
+      // Multisampling multiplies the colour/depth buffers; dense phone screens barely need it.
+      antialias: !phone || dpr < 2,
+      shadowMap: tiny ? 512 : phone ? 1024 : 2048,
+      softShadows: !phone,
+      deskTexture: phone ? 1024 : 2048,
+      anisotropy: phone ? 2 : 8,
+    };
+    return budgetCache;
+  }
+  function pixelRatio() {
+    return Math.min(root.devicePixelRatio || 1, budget().maxPixelRatio);
+  }
+
+  // Frees a pen group's GPU objects (the shared body geometry stays cached).
+  function disposePen(group) {
+    group.traverse((o) => {
+      if (!o.isMesh) return;
+      if (![...geoCache.values()].includes(o.geometry)) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (m.map) m.map.dispose();
+        m.dispose();
+      }
+    });
+    if (group.parent) group.parent.remove(group);
+  }
+
   // ---------- pen model (shared by the desk view and the 360 viewer) ----------
 
   // Radius along the pen, t = 0 at the cap end and 1 at the writing tip.
@@ -53,7 +97,7 @@
     g.drawImage(img, 0, bandTop, img.naturalWidth, bandH, 0, 0, 512, 64);
     const tex = new T.CanvasTexture(c);
     tex.encoding = T.sRGBEncoding;
-    tex.anisotropy = anisotropy || 1;
+    tex.anisotropy = Math.min(anisotropy || 1, budget().anisotropy);
     tex.flipY = false;
     tex.wrapS = T.MirroredRepeatWrapping;
     tex.repeat.set(2, 1);
@@ -108,13 +152,13 @@
 
     let renderer;
     try {
-      renderer = new T.WebGLRenderer({ canvas, antialias: true });
+      renderer = new T.WebGLRenderer({ canvas, antialias: budget().antialias, powerPreference: 'low-power' });
     } catch (e) {
       return null; // no WebGL: the game falls back to the 2D view
     }
     renderer.outputEncoding = T.sRGBEncoding;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    renderer.shadowMap.type = budget().softShadows ? T.PCFSoftShadowMap : T.PCFShadowMap;
 
     const scene = new T.Scene();
     // A bright classroom: mint floor fading into a light backdrop.
@@ -126,7 +170,7 @@
     const sun = new T.DirectionalLight('#fff1da', 0.9);
     sun.position.set(-5, 7, 3.5);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(budget().shadowMap, budget().shadowMap);
     Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 6, bottom: -6, near: 1, far: 30 });
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.02;
@@ -146,11 +190,16 @@
       paint(c.getContext('2d'), w, h);
       const tex = new T.CanvasTexture(c);
       tex.encoding = T.sRGBEncoding;
-      tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), budget().anisotropy);
       return tex;
     }
 
-    const woodTex = canvasTexture(2048, 1240, (g, w, h) => {
+    const woodScale = budget().deskTexture / 2048;
+    const woodTex = canvasTexture(Math.round(2048 * woodScale), Math.round(1240 * woodScale), (g, cw, ch) => {
+      // Paint in full-size coordinates; a phone just gets a smaller canvas.
+      g.scale(woodScale, woodScale);
+      const w = cw / woodScale;
+      const h = ch / woodScale;
       const grad = g.createLinearGradient(0, 0, 0, h);
       grad.addColorStop(0, '#c9935a');
       grad.addColorStop(0.5, '#b98349');
@@ -259,11 +308,7 @@
       const key = info ? info.src : 'plain';
       let v = views[i];
       if (v && v.key === key && v.len === pen.len) return v;
-      if (v) {
-        scene.remove(v.group);
-        v.body.material.dispose();
-        if (v.body.material.map) v.body.material.map.dispose();
-      }
+      if (v) disposePen(v.group);
       const { group, body } = buildPen(T, info, null, pen.len, pen.r, { shadows: true });
       group.rotation.order = 'YZX';
       scene.add(group);
@@ -275,6 +320,7 @@
       if (!v.textured) {
         const img = loadedSprite(v.info);
         if (img) {
+          if (v.body.material.map) v.body.material.map.dispose();
           v.body.material.map = bodyTexture(T, img, v.info, renderer.capabilities.getMaxAnisotropy());
           v.body.material.needsUpdate = true;
           v.textured = true;
@@ -449,7 +495,7 @@
       resize(w, h) {
         width = Math.max(1, w);
         height = Math.max(1, h);
-        renderer.setPixelRatio(Math.min(root.devicePixelRatio || 1, 2));
+        renderer.setPixelRatio(pixelRatio());
         renderer.setSize(width, height, false);
         fitCamera();
       },
@@ -506,5 +552,5 @@
     };
   }
 
-  root.PenRender3D = { create, buildPen, bodyTexture, SCALE: S };
+  root.PenRender3D = { create, buildPen, bodyTexture, disposePen, budget, pixelRatio, SCALE: S };
 })(window);

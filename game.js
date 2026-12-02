@@ -422,7 +422,8 @@
   // ---------- layout ----------
 
   function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // The 2D layer (aim line, callouts) sits on top of the 3D view; keep it to the phone's pixel budget.
+    dpr = window.PenRender3D ? window.PenRender3D.pixelRatio() : Math.min(window.devicePixelRatio || 1, 2);
     const cw = canvas.clientWidth;
     const ch = canvas.clientHeight;
     canvas.width = Math.round(cw * dpr);
