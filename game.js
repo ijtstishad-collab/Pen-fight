@@ -414,6 +414,8 @@
   }
 
   let r3d = null; // 3D view, when WebGL is available
+  const viewerEl = el('viewer');
+  const adEl = el('ad');
   let dpr = 1;
   let view = new DOMMatrix();
   let viewInv = new DOMMatrix();
@@ -1303,7 +1305,8 @@
   function render(now, dt) {
     const glowOwner = game.state === 'aim' && !game.drag ? game.current : -1;
     if (r3d) {
-      r3d.render(game.pens, glowOwner, now);
+      // The 360° viewer and ads cover the desk: keep its last frame rather than drawing a second WebGL scene.
+      if (viewerEl.hidden && adEl.hidden) r3d.render(game.pens, glowOwner, now);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     } else {

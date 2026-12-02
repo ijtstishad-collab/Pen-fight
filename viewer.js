@@ -3,13 +3,14 @@
 (function (root) {
   'use strict';
 
-  let state = null; // renderer, scene and camera, made on first open and reused
+  let state = null; // renderer, scene and camera while the viewer is open; torn down on close to free memory
 
   function setup(canvas) {
     const T = root.THREE;
     let renderer;
     try {
-      renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+      const low = root.PenRender3D && root.PenRender3D.LOW_MEMORY;
+      renderer = new T.WebGLRenderer({ canvas, antialias: !low, alpha: true, powerPreference: 'low-power' });
     } catch (e) {
       return null;
     }
@@ -27,6 +28,19 @@
     const holder = new T.Group(); // spun by the user
     scene.add(holder);
     return { T, renderer, scene, camera, holder, model: null, distance: 5.2 };
+  }
+
+  // Drops the viewer's WebGL context so only the game's own context stays alive. A lost context
+  // can't be reused, so the canvas is swapped for a fresh one for next time.
+  function teardown() {
+    if (!state) return;
+    if (state.model) root.PenRender3D.disposePen(state.model.group);
+    state.renderer.dispose();
+    if (state.renderer.forceContextLoss) state.renderer.forceContextLoss();
+    const old = state.renderer.domElement;
+    const fresh = old.cloneNode(false);
+    old.replaceWith(fresh);
+    state = null;
   }
 
   // Opens the viewer for one pen. `info` is the sprite manifest entry; `title` and `detail` are DOM nodes or text.
@@ -53,8 +67,7 @@
     const { T, holder } = state;
     if (state.model) {
       holder.remove(state.model.group);
-      state.model.body.material.dispose();
-      if (state.model.body.material.map) state.model.body.material.map.dispose();
+      root.PenRender3D.disposePen(state.model.group);
     }
     const len = 240;
     const r = 7;
@@ -62,7 +75,7 @@
     holder.add(state.model.group);
     const img = new Image();
     img.onload = () => {
-      if (!state.model || state.model.info !== info) return;
+      if (!state || !state.model || state.model.info !== info) return;
       state.model.body.material.map = root.PenRender3D.bodyTexture(T, img, info, state.renderer.capabilities.getMaxAnisotropy());
       state.model.body.material.needsUpdate = true;
     };
@@ -82,7 +95,7 @@
     function resize() {
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
-      state.renderer.setPixelRatio(Math.min(root.devicePixelRatio || 1, 2));
+      state.renderer.setPixelRatio(root.PenRender3D.pixelRatio());
       state.renderer.setSize(w, h, false);
       state.camera.aspect = w / Math.max(1, h);
       state.camera.updateProjectionMatrix();
@@ -164,6 +177,7 @@
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('dblclick', onDbl);
       root.removeEventListener('resize', resize);
+      teardown();
     });
   }
 

@@ -9,6 +9,34 @@
   const FLOOR_Y = -DESK_THICK - LEG_H;
   const ELEVATION = 60 * (Math.PI / 180); // camera angle above the desk
 
+  // Phones and other low-memory devices get a lighter scene: smaller shadow map and desk texture,
+  // no multisampling and a lower pixel-ratio cap. `?hq` / `?lq` on the URL force either.
+  const LOW_MEMORY = (() => {
+    const q = root.location ? root.location.search : '';
+    if (/[?&]hq\b/.test(q)) return false;
+    if (/[?&]lq\b/.test(q)) return true;
+    const nav = root.navigator || {};
+    if (nav.deviceMemory && nav.deviceMemory <= 4) return true;
+    const coarse = root.matchMedia && root.matchMedia('(pointer: coarse)').matches;
+    const small = Math.min(root.screen ? root.screen.width : 1e4, root.screen ? root.screen.height : 1e4) < 820;
+    return !!(coarse && small);
+  })();
+  const MAX_PIXEL_RATIO = LOW_MEMORY ? 1.5 : 2;
+  const pixelRatio = () => Math.min(root.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+
+  // Frees the GPU memory of a pen group, except the shared (cached) barrel geometry.
+  function disposePen(group) {
+    group.traverse((o) => {
+      if (!o.isMesh) return;
+      if (!geoCache.has(o.geometry.userData.cacheKey)) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (m.map) m.map.dispose();
+        m.dispose();
+      }
+    });
+  }
+
   // ---------- pen model (shared by the desk view and the 360 viewer) ----------
 
   // Radius along the pen, t = 0 at the cap end and 1 at the writing tip.
@@ -36,6 +64,7 @@
         for (let j = 0; j < PROFILE.length; j++) uv.setY(i * PROFILE.length + j, PROFILE[j]);
       }
       geo.computeVertexNormals();
+      geo.userData.cacheKey = key;
       geoCache.set(key, geo);
     }
     return geoCache.get(key);
@@ -108,7 +137,7 @@
 
     let renderer;
     try {
-      renderer = new T.WebGLRenderer({ canvas, antialias: true });
+      renderer = new T.WebGLRenderer({ canvas, antialias: !LOW_MEMORY, powerPreference: 'low-power' });
     } catch (e) {
       return null; // no WebGL: the game falls back to the 2D view
     }
@@ -126,7 +155,8 @@
     const sun = new T.DirectionalLight('#fff1da', 0.9);
     sun.position.set(-5, 7, 3.5);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    const shadowSize = LOW_MEMORY ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
     Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 6, bottom: -6, near: 1, far: 30 });
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.02;
@@ -150,7 +180,12 @@
       return tex;
     }
 
-    const woodTex = canvasTexture(2048, 1240, (g, w, h) => {
+    // Painted in 2048 x 1240 units, scaled down to the texture's real size.
+    const woodK = LOW_MEMORY ? 0.5 : 1;
+    const woodTex = canvasTexture(2048 * woodK, 1240 * woodK, (g) => {
+      g.scale(woodK, woodK);
+      const w = 2048;
+      const h = 1240;
       const grad = g.createLinearGradient(0, 0, 0, h);
       grad.addColorStop(0, '#c9935a');
       grad.addColorStop(0.5, '#b98349');
@@ -261,8 +296,7 @@
       if (v && v.key === key && v.len === pen.len) return v;
       if (v) {
         scene.remove(v.group);
-        v.body.material.dispose();
-        if (v.body.material.map) v.body.material.map.dispose();
+        disposePen(v.group);
       }
       const { group, body } = buildPen(T, info, null, pen.len, pen.r, { shadows: true });
       group.rotation.order = 'YZX';
@@ -449,7 +483,7 @@
       resize(w, h) {
         width = Math.max(1, w);
         height = Math.max(1, h);
-        renderer.setPixelRatio(Math.min(root.devicePixelRatio || 1, 2));
+        renderer.setPixelRatio(pixelRatio());
         renderer.setSize(width, height, false);
         fitCamera();
       },
@@ -506,5 +540,5 @@
     };
   }
 
-  root.PenRender3D = { create, buildPen, bodyTexture, SCALE: S };
+  root.PenRender3D = { create, buildPen, bodyTexture, disposePen, pixelRatio, LOW_MEMORY, SCALE: S };
 })(window);
